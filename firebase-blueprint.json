@@ -1,0 +1,95 @@
+{
+  "entities": {
+    "DesaPencairan": {
+      "title": "Pengajuan Pencairan Desa 2027",
+      "description": "Data pengajuan pencairan dana desa Tahun Anggaran 2027 beserta riwayat persetujuan Kaban dan verifikasi PPTK.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tahun": { "type": "number", "enum": [2027] },
+        "nama_desa": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "kecamatan": { "type": "string", "maxLength": 150 },
+        "jenis_pencairan": { "type": "string", "enum": ["ADD", "DD", "SILTAP", "BLT", "BHP"] },
+        "tahap_pencairan": { "type": "number", "enum": [1, 2, 3, 4] },
+        "nilai_pencairan": { "type": "number" },
+        "catatan": { "type": "string", "maxLength": 2000 },
+        "dokumen_pdf": { "type": "string", "minLength": 8, "maxLength": 2048 },
+        "status": { "type": "string", "enum": ["MENUNGGU_KABAN", "MENUNGGU_PPTK", "DISETUJUI", "DITOLAK"] },
+        "kaban_note": { "type": "string", "maxLength": 1500 },
+        "kaban_approved_at": { "type": "string", "maxLength": 64 },
+        "kaban_approved_by": { "type": "string", "maxLength": 150 },
+        "pptk_note": { "type": "string", "maxLength": 1500 },
+        "pptk_verified_at": { "type": "string", "maxLength": 64 },
+        "pptk_verified_by": { "type": "string", "maxLength": 150 },
+        "created_by": { "type": "string", "maxLength": 150 },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "tahun", "nama_desa", "jenis_pencairan", "tahap_pencairan", "nilai_pencairan", "dokumen_pdf", "status", "created_by", "created_at", "updated_at"]
+    },
+    "MasterDesa": {
+      "title": "Master Desa Kabupaten Mamuju 2027",
+      "description": "Daftar referensi nama desa unik (huruf kapital) dan kecamatan di Kabupaten Mamuju.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nama_desa": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "kecamatan": { "type": "string", "maxLength": 150 },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "nama_desa", "created_at", "updated_at"]
+    },
+    "DesaSettings": {
+      "title": "Pengaturan Sistem Pencairan Desa 2027",
+      "description": "Konfigurasi akun Google Drive resmi, folder arsip, dan opsi berbagi tautan hanya-baca.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["default"] },
+        "drive_account_email": { "type": "string", "maxLength": 200 },
+        "drive_folder_name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "drive_folder_id": { "type": "string", "maxLength": 200 },
+        "share_read_only_with_link": { "type": "boolean" },
+        "updated_by": { "type": "string", "maxLength": 150 },
+        "updated_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "drive_folder_name", "share_read_only_with_link", "updated_at"]
+    },
+    "RiwayatAudit": {
+      "title": "Riwayat Audit Pencairan Desa 2027",
+      "description": "Log audit aktivitas pencairan desa, persetujuan, penolakan, penghapusan, dan perubahan master desa.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "aksi": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "entitas": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "entitas_id": { "type": "string", "maxLength": 128 },
+        "deskripsi": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "pelaku": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "pelaku_id": { "type": "string", "maxLength": 150 },
+        "pelaku_username": { "type": "string", "maxLength": 200 },
+        "peran": { "type": "string", "enum": ["admin", "pmd", "kaban", "pptk"] },
+        "created_at": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "aksi", "entitas", "deskripsi", "pelaku", "peran", "created_at"]
+    }
+  },
+  "firestore": {
+    "/desa_pencairan_2027/{docId}": {
+      "schema": { "$ref": "#/entities/DesaPencairan" },
+      "description": "Koleksi pencairan desa Tahun Anggaran 2027 (sinkronisasi Admin Utama)."
+    },
+    "/master_desa_2027/{docId}": {
+      "schema": { "$ref": "#/entities/MasterDesa" },
+      "description": "Koleksi master desa Kabupaten Mamuju 2027."
+    },
+    "/desa_settings_2027/{settingId}": {
+      "schema": { "$ref": "#/entities/DesaSettings" },
+      "description": "Dokumen konfigurasi Google Drive resmi (id: default)."
+    },
+    "/riwayat/{logId}": {
+      "schema": { "$ref": "#/entities/RiwayatAudit" },
+      "description": "Koleksi audit log Pencairan Desa 2027."
+    }
+  }
+}

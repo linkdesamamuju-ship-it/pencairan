@@ -1,0 +1,6 @@
+{
+  "name": "Sistem Pencairan Desa 2027 — BPKAD Kabupaten Mamuju",
+  "description": "Aplikasi pengelolaan, pengajuan, verifikasi berjenjang, dan pengarsipan dokumen pencairan dana desa Tahun Anggaran 2027 untuk BPKAD Kabupaten Mamuju.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,132 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'linkdesamamuju@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPengajuan(data) {
+      return data.keys().hasAll([
+          'id', 'tahun', 'nama_desa', 'jenis_pencairan', 'tahap_pencairan',
+          'nilai_pencairan', 'dokumen_pdf', 'status', 'created_by', 'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'id', 'tahun', 'nama_desa', 'kecamatan', 'jenis_pencairan', 'tahap_pencairan',
+          'nilai_pencairan', 'catatan', 'dokumen_pdf', 'status',
+          'kaban_note', 'kaban_approved_at', 'kaban_approved_by',
+          'pptk_note', 'pptk_verified_at', 'pptk_verified_by',
+          'created_by', 'created_by_name', 'created_at', 'updated_at'
+        ])
+        && isValidId(data.id)
+        && data.tahun == 2027
+        && data.nama_desa is string && data.nama_desa.size() >= 1 && data.nama_desa.size() <= 150
+        && (!('kecamatan' in data) || (data.kecamatan is string && data.kecamatan.size() <= 150))
+        && data.jenis_pencairan in ['ADD', 'DD', 'SILTAP', 'BLT', 'BHP']
+        && data.tahap_pencairan in [1, 2, 3, 4]
+        && data.nilai_pencairan is number && data.nilai_pencairan > 0
+        && (!('catatan' in data) || (data.catatan is string && data.catatan.size() <= 2000))
+        && data.dokumen_pdf is string && data.dokumen_pdf.size() >= 8 && data.dokumen_pdf.size() <= 2048
+        && data.dokumen_pdf.matches('^https://.*')
+        && data.status in ['MENUNGGU_KABAN', 'MENUNGGU_PPTK', 'DISETUJUI', 'DITOLAK']
+        && (!('kaban_note' in data) || (data.kaban_note is string && data.kaban_note.size() <= 1500))
+        && (!('kaban_approved_at' in data) || (data.kaban_approved_at is string && data.kaban_approved_at.size() <= 64))
+        && (!('kaban_approved_by' in data) || (data.kaban_approved_by is string && data.kaban_approved_by.size() <= 150))
+        && (!('pptk_note' in data) || (data.pptk_note is string && data.pptk_note.size() <= 1500))
+        && (!('pptk_verified_at' in data) || (data.pptk_verified_at is string && data.pptk_verified_at.size() <= 64))
+        && (!('pptk_verified_by' in data) || (data.pptk_verified_by is string && data.pptk_verified_by.size() <= 150))
+        && data.created_by is string && data.created_by.size() >= 1 && data.created_by.size() <= 150
+        && (!('created_by_name' in data) || (data.created_by_name is string && data.created_by_name.size() <= 150))
+        && data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 64
+        && data.updated_at is string && data.updated_at.size() >= 1 && data.updated_at.size() <= 64;
+    }
+
+    function isValidMasterDesa(data) {
+      return data.keys().hasAll(['id', 'nama_desa', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'nama_desa', 'kecamatan', 'created_at', 'updated_at'])
+        && isValidId(data.id)
+        && data.nama_desa is string && data.nama_desa.size() >= 1 && data.nama_desa.size() <= 150
+        && (!('kecamatan' in data) || (data.kecamatan is string && data.kecamatan.size() <= 150))
+        && data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 64
+        && data.updated_at is string && data.updated_at.size() >= 1 && data.updated_at.size() <= 64;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['id', 'drive_folder_name', 'share_read_only_with_link', 'updated_at'])
+        && data.keys().hasOnly([
+          'id', 'drive_account_email', 'drive_folder_name', 'drive_folder_id',
+          'share_read_only_with_link', 'updated_by', 'updated_at'
+        ])
+        && data.id == 'default'
+        && (!('drive_account_email' in data) || (data.drive_account_email is string && data.drive_account_email.size() <= 200))
+        && data.drive_folder_name is string && data.drive_folder_name.size() >= 1 && data.drive_folder_name.size() <= 200
+        && (!('drive_folder_id' in data) || (data.drive_folder_id is string && data.drive_folder_id.size() <= 200))
+        && data.share_read_only_with_link is bool
+        && (!('updated_by' in data) || (data.updated_by is string && data.updated_by.size() <= 150))
+        && data.updated_at is string && data.updated_at.size() >= 1 && data.updated_at.size() <= 64;
+    }
+
+    function isValidRiwayat(data) {
+      return data.keys().hasAll(['id', 'aksi', 'entitas', 'deskripsi', 'pelaku', 'peran', 'created_at'])
+        && data.keys().hasOnly(['id', 'aksi', 'entitas', 'entitas_id', 'deskripsi', 'pelaku', 'pelaku_id', 'pelaku_username', 'peran', 'created_at'])
+        && isValidId(data.id)
+        && data.aksi is string && data.aksi.size() >= 1 && data.aksi.size() <= 100
+        && data.entitas is string && data.entitas.size() >= 1 && data.entitas.size() <= 80
+        && (!('entitas_id' in data) || (data.entitas_id is string && data.entitas_id.size() <= 128))
+        && data.deskripsi is string && data.deskripsi.size() >= 1 && data.deskripsi.size() <= 2000
+        && data.pelaku is string && data.pelaku.size() >= 1 && data.pelaku.size() <= 150
+        && (!('pelaku_id' in data) || (data.pelaku_id is string && data.pelaku_id.size() <= 150))
+        && (!('pelaku_username' in data) || (data.pelaku_username is string && data.pelaku_username.size() <= 200))
+        && data.peran in ['admin', 'pmd', 'kaban', 'pptk']
+        && data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 64;
+    }
+
+    match /desa_pencairan_2027/{docId} {
+      allow get: if isVerifiedAdmin() && isValidId(docId);
+      allow list: if isVerifiedAdmin();
+      allow create: if isVerifiedAdmin() && isValidId(docId) && isValidPengajuan(request.resource.data);
+      allow update: if isVerifiedAdmin() && isValidId(docId) && isValidPengajuan(request.resource.data)
+        && request.resource.data.created_at == resource.data.created_at;
+      allow delete: if isVerifiedAdmin() && isValidId(docId);
+    }
+
+    match /master_desa_2027/{docId} {
+      allow get: if isVerifiedAdmin() && isValidId(docId);
+      allow list: if isVerifiedAdmin();
+      allow create: if isVerifiedAdmin() && isValidId(docId) && isValidMasterDesa(request.resource.data);
+      allow update: if isVerifiedAdmin() && isValidId(docId) && isValidMasterDesa(request.resource.data)
+        && request.resource.data.created_at == resource.data.created_at;
+      allow delete: if isVerifiedAdmin() && isValidId(docId);
+    }
+
+    match /desa_settings_2027/{settingId} {
+      allow get: if isVerifiedAdmin() && settingId == 'default';
+      allow list: if isVerifiedAdmin();
+      allow create: if isVerifiedAdmin() && settingId == 'default' && isValidSettings(request.resource.data);
+      allow update: if isVerifiedAdmin() && settingId == 'default' && isValidSettings(request.resource.data);
+      allow delete: if false;
+    }
+
+    match /riwayat/{logId} {
+      allow get: if isVerifiedAdmin() && isValidId(logId);
+      allow list: if isVerifiedAdmin();
+      allow create: if isVerifiedAdmin() && isValidId(logId) && isValidRiwayat(request.resource.data);
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

@@ -22,6 +22,7 @@
         "pptk_verified_at": { "type": "string", "maxLength": 64 },
         "pptk_verified_by": { "type": "string", "maxLength": 150 },
         "created_by": { "type": "string", "maxLength": 150 },
+        "created_by_name": { "type": "string", "maxLength": 150 },
         "created_at": { "type": "string", "maxLength": 64 },
         "updated_at": { "type": "string", "maxLength": 64 }
       },

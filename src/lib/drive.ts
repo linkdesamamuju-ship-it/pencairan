@@ -1,3 +1,5 @@
+import { isValidHttpsUrl } from './formatters.ts';
+
 const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
 const DRIVE_UPLOAD_URL =
   'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink,webContentLink,size';
@@ -57,12 +59,12 @@ function parseDriveError(status: number, rawText: string, actionLabel: string): 
       json.error?.details?.[0]?.reason ||
       '';
     const detailWithUrl = json.error?.details?.find((d) => d.metadata?.activationUrl);
-    if (detailWithUrl?.metadata?.activationUrl) {
+    if (detailWithUrl?.metadata?.activationUrl && isValidHttpsUrl(detailWithUrl.metadata.activationUrl)) {
       activationUrl = detailWithUrl.metadata.activationUrl;
     }
     if (!activationUrl) {
       const urlMatch = parsedMsg.match(/https:\/\/console\.(?:developers\.)?google\.com[^\s"']+/);
-      if (urlMatch) {
+      if (urlMatch && isValidHttpsUrl(urlMatch[0])) {
         activationUrl = urlMatch[0];
       }
     }

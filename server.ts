@@ -1,23 +1,17 @@
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
-import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import { z } from 'zod';
-import { WebSocketServer, WebSocket } from 'ws';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
 import type {
-  AppNotification,
-  AppNotificationPublic,
   AuthUser,
-  ChatChannel,
-  ChatMessage,
   DesaPencairan,
   DesaSettings,
   EkinerjaActivityItem,
@@ -29,10 +23,8 @@ import type {
   MasterDesaMismatchItem,
   MasterDesaMissingItem,
   MasterDesaSyncPreview,
-  NotificationCategory,
   RekapDesaItem,
   RiwayatAudit,
-  RolePresenceMap,
   StatistikSummary,
   StatusPengajuan,
   TahapPencairan,
@@ -148,8 +140,6 @@ interface StoreShape {
   kaban_delegation: KabanDelegationRecord | null;
   admin_profiles: Record<string, UserProfileExtra>;
   riwayat: RiwayatAudit[];
-  notifications: AppNotification[];
-  chat_messages: ChatMessage[];
 }
 
 function nowIso(): string {
@@ -178,8 +168,6 @@ function createEmptyStore(): StoreShape {
     kaban_delegation: null,
     admin_profiles: {},
     riwayat: [],
-    notifications: [],
-    chat_messages: [],
   };
 }
 
@@ -228,12 +216,6 @@ function loadStore(): StoreShape {
           : {},
       riwayat: Array.isArray(parsed.riwayat)
         ? (parsed.riwayat as RiwayatAudit[]).filter((r) => r && r.peran !== 'admin')
-        : [],
-      notifications: Array.isArray(parsed.notifications)
-        ? (parsed.notifications as AppNotification[]).slice(0, 1000)
-        : [],
-      chat_messages: Array.isArray(parsed.chat_messages)
-        ? (parsed.chat_messages as ChatMessage[]).slice(-2000)
         : [],
     };
   } catch (err) {
@@ -561,12 +543,28 @@ function mapAuditLabel(aksi: string): {
   }
 }
 
-// Simple rate limiter for local login endpoint
+// Simple rate limiter for local login endpoint (bounded & auto-pruned)
+const MAX_RATE_LIMIT_BUCKETS = 2000;
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function pruneRateLimitMap(map: Map<string, { count: number; resetAt: number }>, now: number) {
+  for (const [k, v] of map.entries()) {
+    if (v.resetAt < now) map.delete(k);
+  }
+  while (map.size >= MAX_RATE_LIMIT_BUCKETS) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
+
 function checkLoginRateLimit(ip: string): boolean {
   const now = Date.now();
   const rec = loginAttempts.get(ip);
   if (!rec || rec.resetAt < now) {
+    if (loginAttempts.size >= MAX_RATE_LIMIT_BUCKETS) {
+      pruneRateLimitMap(loginAttempts, now);
+    }
     loginAttempts.set(ip, { count: 1, resetAt: now + 60_000 });
     return true;
   }
@@ -724,239 +722,6 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
   }
 }
 
-// ============================================================
-// Real-time WebSocket Hub, Notifications, and Private/Public Chat
-// ============================================================
-interface ConnectedClient {
-  ws: WebSocket;
-  user: AuthUser;
-}
-
-const wsClients = new Set<ConnectedClient>();
-const chatRateLimits = new Map<string, { count: number; resetAt: number }>();
-
-function checkChatRateLimit(userId: string): boolean {
-  const now = Date.now();
-  const rec = chatRateLimits.get(userId);
-  if (!rec || rec.resetAt < now) {
-    chatRateLimits.set(userId, { count: 1, resetAt: now + 60_000 });
-    return true;
-  }
-  if (rec.count >= 25) return false;
-  rec.count += 1;
-  return true;
-}
-
-function getPresenceMap(): RolePresenceMap {
-  const counts: RolePresenceMap = { admin: 0, pmd: 0, kaban: 0, pptk: 0 };
-  const seen = new Set<string>();
-  for (const client of wsClients) {
-    if (client.ws.readyState !== WebSocket.OPEN) continue;
-    const key = `${client.user.role}:${client.user.id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    counts[client.user.role] += 1;
-  }
-  return counts;
-}
-
-function safeSendWs(ws: WebSocket, payload: unknown) {
-  if (ws.readyState === WebSocket.OPEN) {
-    try {
-      ws.send(JSON.stringify(payload));
-    } catch {
-      // ignore send errors on closing sockets
-    }
-  }
-}
-
-function broadcastPresence() {
-  const presence = getPresenceMap();
-  for (const client of wsClients) {
-    safeSendWs(client.ws, { type: 'presence:update', presence });
-  }
-}
-
-function isNotificationForUser(user: AuthUser, n: AppNotification): boolean {
-  if (n.exclude_user_id && n.exclude_user_id === user.id) return false;
-  if (n.recipient_id) return n.recipient_id === user.id;
-  if (n.recipient_role === 'all') return true;
-  return n.recipient_role === user.role;
-}
-
-function toNotificationPublic(user: AuthUser, n: AppNotification): AppNotificationPublic {
-  return {
-    id: n.id,
-    title: n.title,
-    message: n.message,
-    category: n.category,
-    target_tab: n.target_tab,
-    read: n.read_by.includes(user.id),
-    created_at: n.created_at,
-  };
-}
-
-function createAndBroadcastNotification(params: {
-  recipient_id?: string;
-  recipient_role?: UserRole | 'all';
-  exclude_user_id?: string;
-  title: string;
-  message: string;
-  category: NotificationCategory;
-  target_tab?: string;
-}): AppNotification {
-  const notif: AppNotification = {
-    id: generateId('ntf'),
-    recipient_id: params.recipient_id,
-    recipient_role: params.recipient_role,
-    exclude_user_id: params.exclude_user_id,
-    title: params.title.slice(0, 140),
-    message: params.message.slice(0, 400),
-    category: params.category,
-    target_tab: params.target_tab,
-    read_by: [],
-    created_at: nowIso(),
-  };
-  store.notifications.unshift(notif);
-  if (store.notifications.length > 1000) {
-    store.notifications = store.notifications.slice(0, 1000);
-  }
-  for (const client of wsClients) {
-    if (isNotificationForUser(client.user, notif)) {
-      safeSendWs(client.ws, {
-        type: 'notification:new',
-        notification: toNotificationPublic(client.user, notif),
-      });
-    }
-  }
-  return notif;
-}
-
-function canUserReadChat(user: AuthUser, msg: ChatMessage): boolean {
-  if (msg.visibility === 'public') return true;
-  return user.role === msg.sender_role || user.role === msg.recipient_role;
-}
-
-function chatChannelMatches(
-  userRole: UserRole,
-  channel: ChatChannel,
-  msg: ChatMessage
-): boolean {
-  if (channel === 'public') {
-    return msg.visibility === 'public';
-  }
-  if (msg.visibility !== 'private') return false;
-  return (
-    (msg.sender_role === userRole && msg.recipient_role === channel) ||
-    (msg.sender_role === channel && msg.recipient_role === userRole)
-  );
-}
-
-function computeUnreadChatByChannel(user: AuthUser): Record<ChatChannel, number> {
-  const unread: Record<ChatChannel, number> = {
-    public: 0,
-    admin: 0,
-    pmd: 0,
-    kaban: 0,
-    pptk: 0,
-  };
-  for (const msg of store.chat_messages) {
-    if (!canUserReadChat(user, msg)) continue;
-    if (msg.sender_role === user.role) continue;
-    if (msg.read_by_roles.includes(user.role)) continue;
-    if (msg.visibility === 'public') {
-      unread.public += 1;
-    } else {
-      const otherRole = msg.sender_role;
-      unread[otherRole] += 1;
-    }
-  }
-  return unread;
-}
-
-function broadcastChatMessage(msg: ChatMessage) {
-  for (const client of wsClients) {
-    if (canUserReadChat(client.user, msg)) {
-      safeSendWs(client.ws, {
-        type: 'chat:new',
-        message: msg,
-        unread_by_channel: computeUnreadChatByChannel(client.user),
-      });
-    }
-  }
-}
-
-function attachWebSocketServer(server: http.Server) {
-  const wss = new WebSocketServer({ server, path: '/ws' });
-
-  wss.on('connection', (ws) => {
-    let authedClient: ConnectedClient | null = null;
-    const authTimer = setTimeout(() => {
-      if (!authedClient) {
-        try {
-          ws.close(1008, 'Autentikasi diperlukan.');
-        } catch {
-          // ignore
-        }
-      }
-    }, 10_000);
-
-    ws.on('message', async (raw) => {
-      let data: unknown;
-      try {
-        data = JSON.parse(String(raw));
-      } catch {
-        return;
-      }
-      if (!data || typeof data !== 'object') return;
-      const msg = data as Record<string, unknown>;
-
-      if (msg.type === 'auth') {
-        const token = typeof msg.token === 'string' ? msg.token.trim() : '';
-        if (!token) {
-          ws.close(1008, 'Token tidak ditemukan.');
-          return;
-        }
-        const resolved = await resolveAuthUser(`Bearer ${token}`);
-        if (!resolved) {
-          ws.close(1008, 'Token tidak valid.');
-          return;
-        }
-        clearTimeout(authTimer);
-        if (authedClient) {
-          wsClients.delete(authedClient);
-        }
-        authedClient = { ws, user: resolved.user };
-        wsClients.add(authedClient);
-        safeSendWs(ws, {
-          type: 'auth:ok',
-          presence: getPresenceMap(),
-          unread_by_channel: computeUnreadChatByChannel(resolved.user),
-        });
-        broadcastPresence();
-        return;
-      }
-
-      if (!authedClient) return;
-
-      if (msg.type === 'ping') {
-        safeSendWs(ws, { type: 'pong' });
-      }
-    });
-
-    const cleanup = () => {
-      clearTimeout(authTimer);
-      if (authedClient) {
-        wsClients.delete(authedClient);
-        authedClient = null;
-        broadcastPresence();
-      }
-    };
-    ws.on('close', cleanup);
-    ws.on('error', cleanup);
-  });
-}
-
 function requireRoles(allowed: UserRole[]) {
   return (req: AuthedRequest, res: Response, next: NextFunction) => {
     if (!req.authUser || !allowed.includes(req.authUser.role)) {
@@ -1053,7 +818,13 @@ const createDelegationSchema = z.object({
     .optional()
     .default('')
     .refine((v) => v === '' || EMAIL_REGEX.test(v), 'Format email Google tidak valid.'),
-  expires_at: z.string().trim().max(40).optional().default(''),
+  expires_at: z
+    .string()
+    .trim()
+    .max(40)
+    .optional()
+    .default('')
+    .refine((v) => v === '' || /^\d{4}-\d{2}-\d{2}$/.test(v), 'Format tanggal berlaku tidak valid (YYYY-MM-DD).'),
   note: z.string().trim().max(500).optional().default(''),
 });
 
@@ -1070,28 +841,115 @@ const changeOwnPasswordSchema = z.object({
   new_password: z.string().min(6).max(128),
 });
 
-const chatSendSchema = z.object({
-  recipient_role: z.enum(['admin', 'pmd', 'kaban', 'pptk', 'all']),
-  visibility: z.enum(['private', 'public']),
-  text: z.string().trim().min(1, 'Pesan tidak boleh kosong.').max(2000, 'Pesan maksimal 2.000 karakter.'),
+const safeIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .regex(/^[a-zA-Z0-9_-]+$/);
+
+const restorePengajuanItemSchema = z.object({
+  id: safeIdSchema,
+  tahun: z.literal(2027),
+  nama_desa: z.string().trim().min(1).max(150),
+  kecamatan: z.string().trim().max(150).optional().default(''),
+  jenis_pencairan: z.enum(['ADD', 'DD', 'SILTAP', 'BLT', 'BHP']),
+  tahap_pencairan: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+  nilai_pencairan: z.number().finite().positive().max(1_000_000_000_000),
+  catatan: z.string().max(2000).optional().default(''),
+  dokumen_pdf: z.string().trim().min(8).max(2048).refine(isValidHttpsUrl),
+  status: z.enum(['MENUNGGU_KABAN', 'MENUNGGU_PPTK', 'DISETUJUI', 'DITOLAK']),
+  kaban_note: z.string().max(1500).optional().default(''),
+  kaban_approved_at: z.string().max(64).optional().default(''),
+  kaban_approved_by: z.string().max(150).optional().default(''),
+  pptk_note: z.string().max(1500).optional().default(''),
+  pptk_verified_at: z.string().max(64).optional().default(''),
+  pptk_verified_by: z.string().max(150).optional().default(''),
+  created_by: z.string().min(1).max(150),
+  created_by_name: z.string().max(150).optional().default('Operator PMD'),
+  created_at: z.string().min(1).max(64),
+  updated_at: z.string().min(1).max(64),
 });
 
-const chatReadSchema = z.object({
-  channel: z.enum(['public', 'admin', 'pmd', 'kaban', 'pptk']),
+const restoreMasterDesaItemSchema = z.object({
+  id: safeIdSchema,
+  nama_desa: z.string().trim().min(1).max(150),
+  kecamatan: z.string().trim().max(150).optional().default(''),
+  created_at: z.string().min(1).max(64),
+  updated_at: z.string().min(1).max(64),
+});
+
+const restoreSettingsSchema = z.object({
+  id: z.literal('default'),
+  drive_account_email: z
+    .string()
+    .trim()
+    .max(200)
+    .optional()
+    .default('')
+    .refine((v) => v === '' || EMAIL_REGEX.test(v)),
+  drive_folder_name: z.string().trim().min(1).max(200),
+  drive_folder_id: z.string().trim().max(200).optional().default(''),
+  share_read_only_with_link: z.boolean(),
+  updated_by: z.string().max(150).optional().default('Admin Utama BPKAD'),
+  updated_at: z.string().min(1).max(64),
+});
+
+const restoreRiwayatItemSchema = z.object({
+  id: safeIdSchema,
+  aksi: z.string().min(1).max(100),
+  entitas: z.string().min(1).max(80),
+  entitas_id: z.string().max(128).optional().default(''),
+  deskripsi: z.string().min(1).max(2000),
+  pelaku: z.string().min(1).max(150),
+  pelaku_id: z.string().max(150).optional(),
+  pelaku_username: z.string().max(200).optional(),
+  peran: z.enum(['admin', 'pmd', 'kaban', 'pptk']),
+  created_at: z.string().min(1).max(64),
 });
 
 const restoreSchema = z.object({
-  desa_pencairan_2027: z.array(z.any()).optional(),
-  master_desa_2027: z.array(z.any()).optional(),
-  desa_settings_2027: z.any().optional(),
-  riwayat: z.array(z.any()).optional(),
+  desa_pencairan_2027: z.array(restorePengajuanItemSchema).max(2000).optional(),
+  master_desa_2027: z.array(restoreMasterDesaItemSchema).max(2000).optional(),
+  desa_settings_2027: restoreSettingsSchema.optional(),
+  riwayat: z.array(restoreRiwayatItemSchema).max(5000).optional(),
   force: z.boolean().optional(),
 });
 
+function toPublicPengajuanItem(item: DesaPencairan, viewerRole: UserRole): DesaPencairan {
+  if (viewerRole === 'admin') return item;
+  const createdBySafe = EMAIL_REGEX.test((item.created_by || '').trim())
+    ? 'admin_utama'
+    : item.created_by;
+  const createdByNameSafe = EMAIL_REGEX.test((item.created_by_name || '').trim())
+    ? 'Admin Utama BPKAD'
+    : item.created_by_name;
+  const kabanBySafe = EMAIL_REGEX.test((item.kaban_approved_by || '').trim())
+    ? 'Kepala Badan BPKAD'
+    : item.kaban_approved_by;
+  const pptkBySafe = EMAIL_REGEX.test((item.pptk_verified_by || '').trim())
+    ? 'PPTK BPKAD'
+    : item.pptk_verified_by;
+  return {
+    ...item,
+    created_by: createdBySafe,
+    created_by_name: createdByNameSafe,
+    kaban_approved_by: kabanBySafe,
+    pptk_verified_by: pptkBySafe,
+  };
+}
+
 function buildApp() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '10mb' }));
   app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
 
   // Health
   app.get('/api/health', (_req, res) => {
@@ -1527,12 +1385,13 @@ function buildApp() {
   });
 
   // List Pengajuan with filters
-  app.get('/api/pengajuan', requireAuth, (req, res) => {
+  app.get('/api/pengajuan', requireAuth, (req: AuthedRequest, res) => {
     const namaDesaFilter = String(req.query.nama_desa || '').trim().toUpperCase();
     const statusFilter = String(req.query.status || '').trim().toUpperCase();
     const jenisFilter = String(req.query.jenis || '').trim().toUpperCase();
     const tahapFilter = String(req.query.tahap || '').trim();
     const q = String(req.query.q || '').trim().toLowerCase();
+    const viewerRole = req.authUser!.role;
 
     const filtered = store.desa_pencairan_2027
       .filter((item) => {
@@ -1557,19 +1416,20 @@ function buildApp() {
         }
         return true;
       })
-      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((item) => toPublicPengajuanItem(item, viewerRole));
 
     res.json({ items: filtered });
   });
 
   // Detail Pengajuan
-  app.get('/api/pengajuan/:id', requireAuth, (req, res) => {
+  app.get('/api/pengajuan/:id', requireAuth, (req: AuthedRequest, res) => {
     const item = store.desa_pencairan_2027.find((d) => d.id === req.params.id);
     if (!item) {
       res.status(404).json({ error: 'Data pengajuan tidak ditemukan.' });
       return;
     }
-    res.json({ item });
+    res.json({ item: toPublicPengajuanItem(item, req.authUser!.role) });
   });
 
   // Extract structured disbursement fields from uploaded PDF using Gemini Interactions API
@@ -1810,23 +1670,6 @@ function buildApp() {
         );
       }
 
-      createAndBroadcastNotification({
-        recipient_role: 'kaban',
-        exclude_user_id: req.authUser!.id,
-        title: 'Pengajuan Baru Menunggu Persetujuan',
-        message: `${record.jenis_pencairan} Tahap ${record.tahap_pencairan} · Desa ${record.nama_desa} (Rp ${record.nilai_pencairan.toLocaleString('id-ID')})`,
-        category: 'pengajuan',
-        target_tab: 'pengajuan',
-      });
-      createAndBroadcastNotification({
-        recipient_role: 'admin',
-        exclude_user_id: req.authUser!.id,
-        title: 'Pengajuan Baru Masuk',
-        message: `${record.jenis_pencairan} Tahap ${record.tahap_pencairan} · Desa ${record.nama_desa} (Rp ${record.nilai_pencairan.toLocaleString('id-ID')})`,
-        category: 'pengajuan',
-        target_tab: 'pengajuan',
-      });
-
       saveStore(store);
 
       res.status(201).json({
@@ -1912,33 +1755,6 @@ function buildApp() {
           : `Kepala Badan menolak pengajuan ${item.jenis_pencairan} Tahap ${item.tahap_pencairan} Desa ${item.nama_desa}. Alasan: ${item.kaban_note}`;
 
       const log = appendAudit(aksiLabel, 'desa_pencairan_2027', item.id, desc, req.authUser!);
-      if (parsed.data.action === 'APPROVE') {
-        createAndBroadcastNotification({
-          recipient_role: 'pptk',
-          exclude_user_id: req.authUser!.id,
-          title: 'Siap Diverifikasi PPTK',
-          message: `Kepala Badan menyetujui ${item.jenis_pencairan} Tahap ${item.tahap_pencairan} Desa ${item.nama_desa}.`,
-          category: 'keputusan',
-          target_tab: 'pengajuan',
-        });
-        createAndBroadcastNotification({
-          recipient_role: 'pmd',
-          exclude_user_id: req.authUser!.id,
-          title: 'Pengajuan Disetujui Kepala Badan',
-          message: `${item.jenis_pencairan} Tahap ${item.tahap_pencairan} Desa ${item.nama_desa} diteruskan ke PPTK.`,
-          category: 'keputusan',
-          target_tab: 'pengajuan',
-        });
-      } else {
-        createAndBroadcastNotification({
-          recipient_role: 'pmd',
-          exclude_user_id: req.authUser!.id,
-          title: 'Pengajuan Ditolak Kepala Badan',
-          message: `${item.jenis_pencairan} Tahap ${item.tahap_pencairan} Desa ${item.nama_desa}: ${item.kaban_note}`,
-          category: 'keputusan',
-          target_tab: 'pengajuan',
-        });
-      }
       saveStore(store);
       res.json({ item, log });
     }
@@ -1974,7 +1790,7 @@ function buildApp() {
       const now = nowIso();
       item.pptk_note = parsed.data.note.trim();
       item.pptk_verified_at = now;
-      item.pptk_verified_by = req.authUser!.displayName || req.authUser!.username;
+      item.pptk_verified_by = safeActorDisplay(req.authUser!);
       item.status = parsed.data.action === 'APPROVE' ? 'DISETUJUI' : 'DITOLAK';
       item.updated_at = now;
 
@@ -1986,33 +1802,6 @@ function buildApp() {
           : `PPTK menolak pengajuan ${item.jenis_pencairan} Tahap ${item.tahap_pencairan} Desa ${item.nama_desa}. Alasan: ${item.pptk_note}`;
 
       const log = appendAudit(aksiLabel, 'desa_pencairan_2027', item.id, desc, req.authUser!);
-      if (parsed.data.action === 'APPROVE') {
-        createAndBroadcastNotification({
-          recipient_role: 'pmd',
-          exclude_user_id: req.authUser!.id,
-          title: 'Verifikasi PPTK Selesai — Siap SPP SIPD',
-          message: `${item.jenis_pencairan} Tahap ${item.tahap_pencairan} Desa ${item.nama_desa} telah disetujui penuh.`,
-          category: 'keputusan',
-          target_tab: 'pengajuan',
-        });
-        createAndBroadcastNotification({
-          recipient_role: 'kaban',
-          exclude_user_id: req.authUser!.id,
-          title: 'Pengajuan Selesai Diverifikasi PPTK',
-          message: `${item.jenis_pencairan} Tahap ${item.tahap_pencairan} Desa ${item.nama_desa} siap SPP SIPD.`,
-          category: 'keputusan',
-          target_tab: 'pengajuan',
-        });
-      } else {
-        createAndBroadcastNotification({
-          recipient_role: 'pmd',
-          exclude_user_id: req.authUser!.id,
-          title: 'Pengajuan Ditolak PPTK',
-          message: `${item.jenis_pencairan} Tahap ${item.tahap_pencairan} Desa ${item.nama_desa}: ${item.pptk_note}`,
-          category: 'keputusan',
-          target_tab: 'pengajuan',
-        });
-      }
       saveStore(store);
       res.json({ item, log });
     }
@@ -2346,7 +2135,7 @@ function buildApp() {
         drive_folder_name: parsed.data.drive_folder_name,
         drive_folder_id: parsed.data.drive_folder_id,
         share_read_only_with_link: parsed.data.share_read_only_with_link,
-        updated_by: req.authUser!.displayName || req.authUser!.username,
+        updated_by: safeActorDisplay(req.authUser!),
         updated_at: now,
       };
       const log = appendAudit(
@@ -2695,12 +2484,6 @@ function buildApp() {
         `Mereset kata sandi otomatis untuk akun "${acc.username}" (${DEFAULT_ROLE_DISPLAY[acc.role]}) dan mengakhiri sesi aktif.`,
         req.authUser!
       );
-      createAndBroadcastNotification({
-        recipient_id: acc.id,
-        title: 'Kata Sandi Anda Telah Direset',
-        message: 'Admin telah mereset kata sandi akun Anda. Anda wajib membuat kata sandi baru saat login berikutnya.',
-        category: 'akun',
-      });
       saveStore(store);
       res.json({ ok: true, generated_password: generatedPassword, log });
     }
@@ -2882,13 +2665,6 @@ function buildApp() {
         `Membuat delegasi wewenang Kepala Badan untuk username "${rec.username}"${rec.expires_at ? ` (berlaku s.d. ${rec.expires_at})` : ''}${rec.note ? `. Catatan: ${rec.note}` : ''}.`,
         req.authUser!
       );
-      createAndBroadcastNotification({
-        recipient_role: 'all',
-        exclude_user_id: req.authUser!.id,
-        title: 'Delegasi Plh. Kepala Badan Aktif',
-        message: `Wewenang Kepala Badan didelegasikan sementara kepada akun "${rec.username}"${rec.expires_at ? ` s.d. ${rec.expires_at}` : ''}.`,
-        category: 'sistem',
-      });
       saveStore(store);
       res.status(201).json({
         delegation: toKabanDelegationPublic(rec),
@@ -2948,7 +2724,28 @@ function buildApp() {
         parsed.data.desa_pencairan_2027.length > 0 &&
         (force || store.desa_pencairan_2027.length === 0)
       ) {
-        store.desa_pencairan_2027 = parsed.data.desa_pencairan_2027 as DesaPencairan[];
+        store.desa_pencairan_2027 = parsed.data.desa_pencairan_2027.map((d) => ({
+          id: d.id,
+          tahun: 2027,
+          nama_desa: cleanVillageName(d.nama_desa),
+          kecamatan: cleanKecamatanName(d.kecamatan || ''),
+          jenis_pencairan: d.jenis_pencairan,
+          tahap_pencairan: d.tahap_pencairan as TahapPencairan,
+          nilai_pencairan: Math.round(d.nilai_pencairan),
+          catatan: d.catatan,
+          dokumen_pdf: d.dokumen_pdf,
+          status: d.status,
+          kaban_note: d.kaban_note,
+          kaban_approved_at: d.kaban_approved_at,
+          kaban_approved_by: d.kaban_approved_by,
+          pptk_note: d.pptk_note,
+          pptk_verified_at: d.pptk_verified_at,
+          pptk_verified_by: d.pptk_verified_by,
+          created_by: d.created_by,
+          created_by_name: d.created_by_name,
+          created_at: d.created_at,
+          updated_at: d.updated_at,
+        }));
         restored = true;
       }
       if (
@@ -2956,7 +2753,13 @@ function buildApp() {
         parsed.data.master_desa_2027.length > 0 &&
         (force || store.master_desa_2027.length === 0)
       ) {
-        store.master_desa_2027 = parsed.data.master_desa_2027 as MasterDesa[];
+        store.master_desa_2027 = parsed.data.master_desa_2027.map((m) => ({
+          id: m.id,
+          nama_desa: cleanVillageName(m.nama_desa),
+          kecamatan: cleanKecamatanName(m.kecamatan || ''),
+          created_at: m.created_at,
+          updated_at: m.updated_at,
+        }));
         restored = true;
       }
       if (
@@ -2965,7 +2768,12 @@ function buildApp() {
       ) {
         store.desa_settings_2027 = {
           ...defaultSettings(),
-          ...parsed.data.desa_settings_2027,
+          drive_account_email: parsed.data.desa_settings_2027.drive_account_email.toLowerCase(),
+          drive_folder_name: parsed.data.desa_settings_2027.drive_folder_name,
+          drive_folder_id: parsed.data.desa_settings_2027.drive_folder_id,
+          share_read_only_with_link: parsed.data.desa_settings_2027.share_read_only_with_link,
+          updated_by: parsed.data.desa_settings_2027.updated_by,
+          updated_at: parsed.data.desa_settings_2027.updated_at,
         };
         restored = true;
       }
@@ -2974,9 +2782,20 @@ function buildApp() {
         parsed.data.riwayat.length > 0 &&
         (force || store.riwayat.length === 0)
       ) {
-        store.riwayat = (parsed.data.riwayat as RiwayatAudit[]).filter(
-          (r) => r && r.peran !== 'admin'
-        );
+        store.riwayat = parsed.data.riwayat
+          .filter((r) => r.peran !== 'admin')
+          .map((r) => ({
+            id: r.id,
+            aksi: r.aksi,
+            entitas: r.entitas,
+            entitas_id: r.entitas_id,
+            deskripsi: r.deskripsi,
+            pelaku: r.pelaku,
+            pelaku_id: r.pelaku_id,
+            pelaku_username: r.pelaku_username,
+            peran: r.peran,
+            created_at: r.created_at,
+          }));
         restored = true;
       }
 
@@ -2996,165 +2815,6 @@ function buildApp() {
     }
   );
 
-  // ============================================================
-  // Per-account Notifications API
-  // ============================================================
-  app.get('/api/notifications', requireAuth, (req: AuthedRequest, res) => {
-    const user = req.authUser!;
-    const visible = store.notifications
-      .filter((n) => isNotificationForUser(user, n))
-      .slice(0, 100)
-      .map((n) => toNotificationPublic(user, n));
-    const unread_count = visible.filter((n) => !n.read).length;
-    res.json({ items: visible, unread_count });
-  });
-
-  app.post('/api/notifications/:id/read', requireAuth, (req: AuthedRequest, res) => {
-    const user = req.authUser!;
-    const notif = store.notifications.find((n) => n.id === req.params.id);
-    if (!notif || !isNotificationForUser(user, notif)) {
-      res.status(404).json({ error: 'Notifikasi tidak ditemukan.' });
-      return;
-    }
-    if (!notif.read_by.includes(user.id)) {
-      notif.read_by.push(user.id);
-      saveStore(store);
-    }
-    res.json({ ok: true });
-  });
-
-  app.post('/api/notifications/read-all', requireAuth, (req: AuthedRequest, res) => {
-    const user = req.authUser!;
-    let changed = false;
-    for (const notif of store.notifications) {
-      if (isNotificationForUser(user, notif) && !notif.read_by.includes(user.id)) {
-        notif.read_by.push(user.id);
-        changed = true;
-      }
-    }
-    if (changed) saveStore(store);
-    res.json({ ok: true });
-  });
-
-  // ============================================================
-  // Inter-Role Chat API (strictly private between two roles unless public)
-  // ============================================================
-  app.get('/api/chat/messages', requireAuth, (req: AuthedRequest, res) => {
-    const user = req.authUser!;
-    const rawChannel = String(req.query.channel || 'public').trim().toLowerCase();
-    const validChannels: ChatChannel[] = ['public', 'admin', 'pmd', 'kaban', 'pptk'];
-    const channel: ChatChannel = validChannels.includes(rawChannel as ChatChannel)
-      ? (rawChannel as ChatChannel)
-      : 'public';
-
-    if (channel !== 'public' && channel === user.role) {
-      res.status(400).json({ error: 'Pilih peran lain untuk membuka percakapan privat.' });
-      return;
-    }
-
-    const items = store.chat_messages
-      .filter((m) => canUserReadChat(user, m) && chatChannelMatches(user.role, channel, m))
-      .slice(-200);
-
-    res.json({
-      channel,
-      items,
-      unread_by_channel: computeUnreadChatByChannel(user),
-      presence: getPresenceMap(),
-    });
-  });
-
-  app.post('/api/chat/messages', requireAuth, (req: AuthedRequest, res) => {
-    const user = req.authUser!;
-    if (!checkChatRateLimit(user.id)) {
-      res.status(429).json({ error: 'Pengiriman pesan terlalu cepat. Tunggu sebentar.' });
-      return;
-    }
-    const parsed = chatSendSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Pesan tidak valid.' });
-      return;
-    }
-
-    const isPublic =
-      parsed.data.visibility === 'public' || parsed.data.recipient_role === 'all';
-    const recipientRole: UserRole | 'all' = isPublic ? 'all' : parsed.data.recipient_role;
-
-    if (!isPublic && recipientRole === user.role) {
-      res.status(400).json({ error: 'Tidak dapat mengirim pesan privat ke peran sendiri.' });
-      return;
-    }
-
-    const senderDisplay = safeActorDisplay(user);
-    const msg: ChatMessage = {
-      id: generateId('msg'),
-      visibility: isPublic ? 'public' : 'private',
-      sender_id: user.id,
-      sender_name: senderDisplay,
-      sender_role: user.role,
-      sender_is_delegate: Boolean(user.is_delegate),
-      recipient_role: recipientRole,
-      text: parsed.data.text,
-      read_by_roles: [user.role],
-      created_at: nowIso(),
-    };
-
-    store.chat_messages.push(msg);
-    if (store.chat_messages.length > 2000) {
-      store.chat_messages = store.chat_messages.slice(-2000);
-    }
-
-    // Create notification for recipients (excluding sender)
-    const roleNameMap: Record<UserRole, string> = {
-      admin: 'Super Admin',
-      pmd: 'Operator PMD',
-      kaban: 'Kepala Badan',
-      pptk: 'PPTK BPKAD',
-    };
-    createAndBroadcastNotification({
-      recipient_role: isPublic ? 'all' : recipientRole,
-      exclude_user_id: user.id,
-      title: isPublic
-        ? `Pesan Publik dari ${roleNameMap[user.role]}`
-        : `Pesan Privat dari ${roleNameMap[user.role]}`,
-      message: `${senderDisplay}: ${msg.text.slice(0, 120)}${msg.text.length > 120 ? '…' : ''}`,
-      category: 'chat',
-      target_tab: 'chat',
-    });
-
-    saveStore(store);
-    broadcastChatMessage(msg);
-
-    res.status(201).json({
-      message: msg,
-      unread_by_channel: computeUnreadChatByChannel(user),
-    });
-  });
-
-  app.post('/api/chat/read', requireAuth, (req: AuthedRequest, res) => {
-    const user = req.authUser!;
-    const parsed = chatReadSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Channel tidak valid.' });
-      return;
-    }
-    const channel = parsed.data.channel;
-    let changed = false;
-    for (const msg of store.chat_messages) {
-      if (!canUserReadChat(user, msg)) continue;
-      if (!chatChannelMatches(user.role, channel, msg)) continue;
-      if (!msg.read_by_roles.includes(user.role)) {
-        msg.read_by_roles.push(user.role);
-        changed = true;
-      }
-    }
-    if (changed) saveStore(store);
-    res.json({
-      ok: true,
-      unread_by_channel: computeUnreadChatByChannel(user),
-    });
-  });
-
   // Unknown API route guard
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
@@ -3165,8 +2825,6 @@ function buildApp() {
 
 async function start() {
   const app = buildApp();
-  const server = http.createServer(app);
-  attachWebSocketServer(server);
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {
@@ -3183,7 +2841,7 @@ async function start() {
     });
   }
 
-  server.listen(PORT, '0.0.0.0', () => {
+  app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server Pencairan Desa 2027 berjalan di http://0.0.0.0:${PORT}`);
   });
 }

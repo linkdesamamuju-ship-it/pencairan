@@ -423,7 +423,7 @@ export function PengajuanFormModal({
                 setErrorActionUrl(null);
               }}
             />
-            {errorActionUrl && (
+            {errorActionUrl && isValidHttpsUrl(errorActionUrl) && (
               <div className="pl-1">
                 <a
                   href={errorActionUrl}

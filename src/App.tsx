@@ -10,7 +10,6 @@ import {
   LogOut,
   MapPin,
   Menu,
-  MessageSquare,
   Settings,
   UserCircle2,
   UserCog,
@@ -18,10 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
-  AppNotificationPublic,
   AuthUser,
-  ChatChannel,
-  ChatMessage,
   DesaPencairan,
   DesaSettings,
   JenisPencairan,
@@ -29,7 +25,6 @@ import type {
   MasterDesa,
   RekapDesaItem,
   RiwayatAudit,
-  RolePresenceMap,
   StatistikSummary,
   StatusPengajuan,
   TahapPencairan,
@@ -69,9 +64,6 @@ import { EkinerjaView } from './components/EkinerjaView.tsx';
 import { ProfilModal } from './components/ProfilModal.tsx';
 import { DelegasiKabanModal } from './components/DelegasiKabanModal.tsx';
 import { ForcePasswordModal } from './components/ForcePasswordModal.tsx';
-import { NotificationBell } from './components/NotificationBell.tsx';
-import { ChatView } from './components/ChatView.tsx';
-import { useRealtime } from './lib/useRealtime.ts';
 import { ConfirmModal, NoticeBanner } from './components/UiPrimitives.tsx';
 import { BrandLogoLockup, BrandLogoMark } from './components/BrandLogo.tsx';
 
@@ -80,7 +72,6 @@ type NavTab =
   | 'pengajuan'
   | 'rekapitulasi'
   | 'ekinerja'
-  | 'chat'
   | 'master-desa'
   | 'riwayat'
   | 'akun-desa'
@@ -165,62 +156,21 @@ function MainApp() {
   const [accounts, setAccounts] = useState<LocalAccountPublic[]>([]);
   const [, setDriveTick] = useState(0);
 
-  // Notifications & Real-Time Chat state
-  const [notifications, setNotifications] = useState<AppNotificationPublic[]>([]);
-  const [unreadNotifCount, setUnreadNotifCount] = useState(0);
-  const [notifOpen, setNotifOpen] = useState(false);
-  const [dismissNotifBanner, setDismissNotifBanner] = useState(false);
-  const [liveToast, setLiveToast] = useState<AppNotificationPublic | null>(null);
-  const [presence, setPresence] = useState<RolePresenceMap>({
-    admin: 0,
-    pmd: 0,
-    kaban: 0,
-    pptk: 0,
-  });
-  const [unreadChat, setUnreadChat] = useState<Record<ChatChannel, number>>({
-    public: 0,
-    admin: 0,
-    pmd: 0,
-    kaban: 0,
-    pptk: 0,
-  });
-  const [incomingChatMsg, setIncomingChatMsg] = useState<ChatMessage | null>(null);
-
   const effectiveRole: UserRole =
     user?.role === 'admin' && simulatedRole ? simulatedRole : user?.role || 'pmd';
   const isAdminView = effectiveRole === 'admin';
-  const totalUnreadChat =
-    (unreadChat.public || 0) +
-    (unreadChat.admin || 0) +
-    (unreadChat.pmd || 0) +
-    (unreadChat.kaban || 0) +
-    (unreadChat.pptk || 0);
-
-  const loadNotifications = useCallback(async () => {
-    try {
-      const res = await apiFetch<{
-        items: AppNotificationPublic[];
-        unread_count: number;
-      }>('/api/notifications');
-      setNotifications(res.items);
-      setUnreadNotifCount(res.unread_count);
-    } catch {
-      // ignore transient notification load failure
-    }
-  }, []);
 
   const loadAllData = useCallback(async (roleForFetch: UserRole) => {
     setDataLoading(true);
     setDataError(null);
     try {
-      const [statsRes, pRes, rkpRes, mdRes, logRes, setRes, notifRes] = await Promise.all([
+      const [statsRes, pRes, rkpRes, mdRes, logRes, setRes] = await Promise.all([
         apiFetch<StatistikSummary>('/api/statistik'),
         apiFetch<{ items: DesaPencairan[] }>('/api/pengajuan'),
         apiFetch<{ items: RekapDesaItem[] }>('/api/rekapitulasi'),
         apiFetch<{ items: MasterDesa[] }>('/api/master-desa'),
         apiFetch<{ items: RiwayatAudit[] }>('/api/riwayat?limit=300'),
         apiFetch<{ settings: DesaSettings }>('/api/settings'),
-        apiFetch<{ items: AppNotificationPublic[]; unread_count: number }>('/api/notifications'),
       ]);
       setStats(statsRes);
       setPengajuanList(pRes.items);
@@ -228,8 +178,6 @@ function MainApp() {
       setMasterDesa(mdRes.items);
       setRiwayatList(logRes.items);
       setSettings(setRes.settings);
-      setNotifications(notifRes.items);
-      setUnreadNotifCount(notifRes.unread_count);
 
       if (roleForFetch === 'admin') {
         const accRes = await apiFetch<{ items: LocalAccountPublic[] }>('/api/accounts');
@@ -243,36 +191,6 @@ function MainApp() {
       setDataLoading(false);
     }
   }, []);
-
-  useRealtime(Boolean(user), {
-    onNotification: (notif) => {
-      setNotifications((prev) => {
-        if (prev.some((n) => n.id === notif.id)) return prev;
-        setUnreadNotifCount((c) => c + (notif.read ? 0 : 1));
-        return [notif, ...prev].slice(0, 100);
-      });
-      setLiveToast(notif);
-    },
-    onChatMessage: (msg, nextUnread) => {
-      setIncomingChatMsg(msg);
-      setUnreadChat(nextUnread);
-    },
-    onPresence: (nextPresence) => {
-      setPresence(nextPresence);
-    },
-    onUnreadChat: (nextUnread) => {
-      setUnreadChat(nextUnread);
-    },
-    onReconnectSync: () => {
-      void loadNotifications();
-    },
-  });
-
-  useEffect(() => {
-    if (!liveToast) return;
-    const timer = window.setTimeout(() => setLiveToast(null), 5000);
-    return () => window.clearTimeout(timer);
-  }, [liveToast]);
 
   const restoreFromCloudIfNeeded = useCallback(async () => {
     try {
@@ -410,13 +328,6 @@ function MainApp() {
     setRiwayatList([]);
     setSettings(null);
     setAccounts([]);
-    setNotifications([]);
-    setUnreadNotifCount(0);
-    setNotifOpen(false);
-    setDismissNotifBanner(false);
-    setLiveToast(null);
-    setUnreadChat({ public: 0, admin: 0, pmd: 0, kaban: 0, pptk: 0 });
-    setIncomingChatMsg(null);
     setProfileModalOpen(false);
     setDelegationModalOpen(false);
     setDismissLinkBanner(false);
@@ -453,31 +364,6 @@ function MainApp() {
     if (res.user) {
       setUser(res.user);
       await loadAllData(res.user.role);
-    }
-  };
-
-  const handleMarkNotifRead = async (id: string) => {
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, read: true } : n))
-    );
-    setUnreadNotifCount((c) => Math.max(0, c - 1));
-    try {
-      await apiFetch(`/api/notifications/${encodeURIComponent(id)}/read`, {
-        method: 'POST',
-      });
-    } catch {
-      void loadNotifications();
-    }
-  };
-
-  const handleMarkAllNotifRead = async () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-    setUnreadNotifCount(0);
-    setDismissNotifBanner(true);
-    try {
-      await apiFetch('/api/notifications/read-all', { method: 'POST' });
-    } catch {
-      void loadNotifications();
     }
   };
 
@@ -767,7 +653,6 @@ function MainApp() {
     { id: 'pengajuan', label: 'Data Pengajuan', icon: FileSpreadsheet },
     { id: 'rekapitulasi', label: 'Rekapitulasi Desa', icon: BarChart3 },
     { id: 'ekinerja', label: 'Laporan e-Kinerja', icon: ClipboardList },
-    { id: 'chat', label: 'Chat Antar Peran', icon: MessageSquare },
     { id: 'master-desa', label: 'Master Desa', icon: MapPin, adminOnly: true },
     { id: 'riwayat', label: 'Riwayat Audit', icon: History, adminOnly: true },
     { id: 'akun-desa', label: 'Kelola Akun Desa', icon: Users, adminOnly: true },
@@ -782,7 +667,6 @@ function MainApp() {
     pengajuan: 'Data Pengajuan Pencairan',
     rekapitulasi: 'Rekapitulasi Desa',
     ekinerja: 'Laporan e-Kinerja',
-    chat: 'Chat Antar Peran',
     'master-desa': 'Master Desa Kabupaten Mamuju',
     riwayat: 'Riwayat Audit',
     'akun-desa': 'Kelola Akun Desa',
@@ -845,11 +729,6 @@ function MainApp() {
                     }`}
                   />
                   <span className="truncate flex-1 text-left">{item.label}</span>
-                  {item.id === 'chat' && totalUnreadChat > 0 && (
-                    <span className="flex min-w-[20px] h-5 items-center justify-center rounded-full bg-rose-600 px-1.5 text-[10px] font-bold text-white tabular-nums shrink-0">
-                      {totalUnreadChat > 99 ? '99+' : totalUnreadChat}
-                    </span>
-                  )}
                 </button>
               );
             })}
@@ -989,31 +868,6 @@ function MainApp() {
                 </select>
               </div>
             )}
-            <NotificationBell
-              items={notifications}
-              unreadCount={unreadNotifCount}
-              open={notifOpen}
-              onToggle={() => setNotifOpen((v) => !v)}
-              onClose={() => setNotifOpen(false)}
-              onMarkRead={handleMarkNotifRead}
-              onMarkAllRead={handleMarkAllNotifRead}
-              onOpenTab={(tab) => {
-                if (
-                  tab === 'beranda' ||
-                  tab === 'pengajuan' ||
-                  tab === 'rekapitulasi' ||
-                  tab === 'ekinerja' ||
-                  tab === 'chat' ||
-                  (isAdminView &&
-                    (tab === 'master-desa' ||
-                      tab === 'riwayat' ||
-                      tab === 'akun-desa' ||
-                      tab === 'pengaturan'))
-                ) {
-                  setActiveTab(tab as NavTab);
-                }
-              }}
-            />
             <button
               type="button"
               onClick={() => setProfileModalOpen(true)}
@@ -1039,40 +893,6 @@ function MainApp() {
               />
             </div>
           )}
-
-          {unreadNotifCount > 0 &&
-            !dismissNotifBanner &&
-            !(user.authProvider === 'local' && user.must_change_password) && (
-              <div className="no-print surface-card border-rose-200 bg-gradient-to-r from-white to-rose-50/60 p-3.5 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                <div className="text-xs leading-relaxed">
-                  <p className="font-semibold text-[#361f29]">
-                    Anda memiliki {unreadNotifCount} notifikasi belum dibaca
-                  </p>
-                  <p className="text-[#6f535f] mt-0.5 truncate max-w-xl">
-                    Terbaru: {notifications.find((n) => !n.read)?.title || 'Pembaruan sistem'}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setDismissNotifBanner(true)}
-                    className="btn-secondary py-1.5 px-3 text-xs whitespace-nowrap"
-                  >
-                    Tutup
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNotifOpen(true);
-                      setDismissNotifBanner(true);
-                    }}
-                    className="btn-primary py-1.5 px-3.5 text-xs whitespace-nowrap"
-                  >
-                    Baca Notifikasi
-                  </button>
-                </div>
-              </div>
-            )}
 
           {linkBannerFeedback && (
             <div className="no-print">
@@ -1179,17 +999,6 @@ function MainApp() {
             />
           )}
 
-          {activeTab === 'chat' && (
-            <ChatView
-              user={user}
-              presence={presence}
-              unreadByChannel={unreadChat}
-              incomingMessage={incomingChatMsg}
-              onChannelRead={(_ch, nextUnread) => setUnreadChat(nextUnread)}
-              onUnreadChange={(nextUnread) => setUnreadChat(nextUnread)}
-            />
-          )}
-
           {activeTab === 'master-desa' && isAdminView && (
             <MasterDesaView
               items={masterDesa}
@@ -1270,36 +1079,6 @@ function MainApp() {
         onChangePassword={handleChangeOwnPassword}
         onLinkGoogle={handleLinkGoogleAccount}
       />
-
-      {liveToast && (
-        <div className="no-print fixed bottom-5 right-5 z-50 w-[320px] max-w-[calc(100vw-2.5rem)] rounded-2xl border border-pink-200 bg-white p-3.5 shadow-[0_16px_40px_-12px_rgba(110,22,60,0.28)] flex items-start gap-3">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-pink-50 text-pink-700">
-            <MessageSquare className="h-4 w-4" />
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              void handleMarkNotifRead(liveToast.id);
-              if (liveToast.target_tab === 'chat' || liveToast.target_tab === 'pengajuan') {
-                setActiveTab(liveToast.target_tab as NavTab);
-              }
-              setLiveToast(null);
-            }}
-            className="min-w-0 flex-1 text-left cursor-pointer"
-          >
-            <p className="text-xs font-bold text-[#361f29] truncate">{liveToast.title}</p>
-            <p className="mt-0.5 text-[11px] text-[#6f535f] line-clamp-2">{liveToast.message}</p>
-          </button>
-          <button
-            type="button"
-            onClick={() => setLiveToast(null)}
-            className="rounded-lg p-1 text-[#9b7c89] hover:bg-pink-50 hover:text-[#361f29] cursor-pointer"
-            aria-label="Tutup notifikasi"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
 
       <DelegasiKabanModal
         open={delegationModalOpen}

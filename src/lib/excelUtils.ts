@@ -4,6 +4,7 @@ import {
   cleanKecamatanName,
   cleanVillageName,
   formatDateTime,
+  sanitizeExcelCell,
   STATUS_LABELS,
 } from './formatters.ts';
 
@@ -78,16 +79,16 @@ export async function exportPengajuanToExcel(items: DesaPencairan[]) {
     totalNilai += item.nilai_pencairan;
     const row = ws.addRow([
       index + 1,
-      item.nama_desa,
-      item.kecamatan || '-',
+      sanitizeExcelCell(item.nama_desa),
+      sanitizeExcelCell(item.kecamatan || '-'),
       item.jenis_pencairan,
       `Tahap ${item.tahap_pencairan}`,
       item.nilai_pencairan,
       STATUS_LABELS[item.status],
-      item.catatan || '-',
-      item.kaban_note || '-',
-      item.pptk_note || '-',
-      item.dokumen_pdf,
+      sanitizeExcelCell(item.catatan || '-'),
+      sanitizeExcelCell(item.kaban_note || '-'),
+      sanitizeExcelCell(item.pptk_note || '-'),
+      sanitizeExcelCell(item.dokumen_pdf),
       formatDateTime(item.created_at),
     ]);
     row.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };

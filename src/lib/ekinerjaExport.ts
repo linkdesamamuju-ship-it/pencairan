@@ -1,7 +1,7 @@
 import ExcelJS from 'exceljs';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import type { AuthUser, EkinerjaResponse } from '../types.ts';
-import { formatDateTime, formatRupiah, ROLE_LABELS } from './formatters.ts';
+import { formatDateTime, formatRupiah, ROLE_LABELS, sanitizeExcelCell } from './formatters.ts';
 
 export const BULAN_OPTIONS = [
   { value: 0, label: 'Semua Bulan' },
@@ -121,10 +121,10 @@ export async function exportEkinerjaToExcel(
 
   // Identity block
   const metaRows: [string, string][] = [
-    ['Nama Pegawai', user.displayName || '-'],
-    ['NIP', user.nip || '-'],
-    ['Jabatan', user.jabatan || ROLE_LABELS[user.role]],
-    ['Unit Kerja / Instansi', user.instansi || 'BPKAD Kabupaten Mamuju'],
+    ['Nama Pegawai', sanitizeExcelCell(user.displayName || '-')],
+    ['NIP', sanitizeExcelCell(user.nip || '-')],
+    ['Jabatan', sanitizeExcelCell(user.jabatan || ROLE_LABELS[user.role])],
+    ['Unit Kerja / Instansi', sanitizeExcelCell(user.instansi || 'BPKAD Kabupaten Mamuju')],
     ['Periode Laporan', periodeLabel],
     ['Dicetak Pada', formatDateTime(new Date().toISOString())],
   ];
@@ -185,9 +185,9 @@ export async function exportEkinerjaToExcel(
     const row = ws.addRow([
       index + 1,
       formatDateTime(item.created_at),
-      item.label_aksi,
-      [item.nama_desa, item.detail_singkat].filter(Boolean).join(' · ') || '-',
-      item.deskripsi,
+      sanitizeExcelCell(item.label_aksi),
+      sanitizeExcelCell([item.nama_desa, item.detail_singkat].filter(Boolean).join(' · ') || '-'),
+      sanitizeExcelCell(item.deskripsi),
       item.nilai_pencairan > 0 ? item.nilai_pencairan : null,
     ]);
     row.getCell(1).alignment = { horizontal: 'center', vertical: 'top' };
@@ -252,12 +252,14 @@ export async function exportEkinerjaToExcel(
   ws.getCell(`E${sigStart + 1}`).alignment = { horizontal: 'center' };
 
   ws.mergeCells(`E${sigStart + 5}:F${sigStart + 5}`);
-  ws.getCell(`E${sigStart + 5}`).value = user.displayName || '-';
+  ws.getCell(`E${sigStart + 5}`).value = sanitizeExcelCell(user.displayName || '-');
   ws.getCell(`E${sigStart + 5}`).font = { bold: true, underline: true, size: 10 };
   ws.getCell(`E${sigStart + 5}`).alignment = { horizontal: 'center' };
 
   ws.mergeCells(`E${sigStart + 6}:F${sigStart + 6}`);
-  ws.getCell(`E${sigStart + 6}`).value = user.nip ? `NIP. ${user.nip}` : (user.jabatan || ROLE_LABELS[user.role]);
+  ws.getCell(`E${sigStart + 6}`).value = sanitizeExcelCell(
+    user.nip ? `NIP. ${user.nip}` : (user.jabatan || ROLE_LABELS[user.role])
+  );
   ws.getCell(`E${sigStart + 6}`).alignment = { horizontal: 'center' };
 
   // Footer

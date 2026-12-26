@@ -26,7 +26,7 @@ import {
   parseVillageImportFile,
   type ParsedVillagePreviewRow,
 } from '../lib/excelUtils.ts';
-import { formatDateTime, formatNumber } from '../lib/formatters.ts';
+import { formatDateTime, formatNumber, isValidHttpsUrl } from '../lib/formatters.ts';
 import { ConfirmModal, NoticeBanner } from './UiPrimitives.tsx';
 
 export function PengaturanAdminView({
@@ -358,7 +358,7 @@ export function PengaturanAdminView({
               message={driveNotice.msg}
               onDismiss={() => setDriveNotice(null)}
             />
-            {driveNotice.actionUrl && (
+            {driveNotice.actionUrl && isValidHttpsUrl(driveNotice.actionUrl) && (
               <div className="flex flex-wrap items-center gap-3 pl-1">
                 <a
                   href={driveNotice.actionUrl}

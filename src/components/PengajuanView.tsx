@@ -22,6 +22,7 @@ import {
   formatDateTime,
   formatNumber,
   formatRupiah,
+  isValidHttpsUrl,
   JENIS_LIST,
   STATUS_LABELS,
 } from '../lib/formatters.ts';
@@ -409,16 +410,25 @@ export function PengajuanView({
                     </td>
                     <td className="no-print px-4 py-3 align-top text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
-                        <a
-                          href={item.dokumen_pdf}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="btn-secondary py-1 px-2.5 text-xs"
-                          title="Buka dokumen PDF"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                          <span>PDF</span>
-                        </a>
+                        {isValidHttpsUrl(item.dokumen_pdf) ? (
+                          <a
+                            href={item.dokumen_pdf}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn-secondary py-1 px-2.5 text-xs"
+                            title="Buka dokumen PDF"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            <span>PDF</span>
+                          </a>
+                        ) : (
+                          <span
+                            className="inline-flex items-center gap-1 rounded-[10px] border border-[#e5d2da] bg-[#faf4f7] py-1 px-2.5 text-xs text-[#9b7c89]"
+                            title="Tautan dokumen tidak valid"
+                          >
+                            PDF Tidak Valid
+                          </span>
+                        )}
                         <button
                           type="button"
                           onClick={() => setDetailItem(item)}
@@ -516,15 +526,21 @@ export function PengajuanView({
               </div>
               <div className="sm:col-span-2">
                 <p className="text-xs text-[#785454]">Dokumen Pendukung PDF</p>
-                <a
-                  href={detailItem.dokumen_pdf}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="mt-1 inline-flex items-center gap-1.5 text-pink-800 font-medium hover:underline break-all"
-                >
-                  <ExternalLink className="h-4 w-4 shrink-0" />
-                  <span>{detailItem.dokumen_pdf}</span>
-                </a>
+                {isValidHttpsUrl(detailItem.dokumen_pdf) ? (
+                  <a
+                    href={detailItem.dokumen_pdf}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-1 inline-flex items-center gap-1.5 text-pink-800 font-medium hover:underline break-all"
+                  >
+                    <ExternalLink className="h-4 w-4 shrink-0" />
+                    <span>{detailItem.dokumen_pdf}</span>
+                  </a>
+                ) : (
+                  <span className="mt-1 inline-block text-xs text-rose-700 break-all">
+                    Tautan dokumen tidak valid ({detailItem.dokumen_pdf})
+                  </span>
+                )}
               </div>
             </div>
 

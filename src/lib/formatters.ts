@@ -107,3 +107,13 @@ export function isValidHttpsUrl(urlStr: string): boolean {
     return false;
   }
 }
+
+export function sanitizeExcelCell(raw: string | undefined | null): string {
+  const str = String(raw ?? '');
+  if (!str || str === '-') return str;
+  const trimmedStart = str.trimStart();
+  if (/^[=+@\t\r]/.test(trimmedStart) || (trimmedStart.startsWith('-') && trimmedStart.length > 1)) {
+    return `'${str}`;
+  }
+  return str;
+}
